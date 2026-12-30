@@ -1,0 +1,205 @@
+# Spring Data Deep Dive Lab
+
+Educational lab exploring Spring Data JPA's Scrolling API, QueryDSL dynamic filtering, and the
+Outbox Pattern. Stack: Java 21, Spring Boot 3.4.1, PostgreSQL 16, Flyway, QueryDSL 5.1.0,
+Testcontainers, ArchUnit.
+
+---
+
+## Purpose
+
+This lab demonstrates — with working, testable code — the nuanced differences between cursor
+strategies available in Spring Data Commons 3.x:
+
+| Strategy | API surface | SQL behaviour |
+|---|---|---|
+| Offset scrolling | `OffsetScrollPosition` | `OFFSET n` — simple but drifts on concurrent inserts |
+| Keyset scrolling | `KeysetScrollPosition` | Stable cursor via `WHERE (criado_em, id) < (?, ?)` |
+| WindowIterator | `WindowIterator<T>` | Convenience wrapper that drives keyset pages automatically |
+| QueryDSL + Keyset | `QuerydslPredicateExecutor.findBy(…)` | Type-safe dynamic `WHERE` + keyset in one call |
+
+The Outbox pattern entity (`OutboxEventEntity`) and its repository with `FOR UPDATE SKIP LOCKED`
+demonstrate reliable event dispatch alongside the read-heavy scrolling use-cases.
+
+---
+
+## Quick Start
+
+### Prerequisites
+- Java 21
+- Docker (for local dev and integration tests via Testcontainers)
+- Maven 3.9+
+
+### 1. Start the development database
+```bash
+docker compose up -d
+```
+Container name: `springdata-postgres`. Credentials: `lab/lab`, database: `springdatalab`, port 5432.
+Flyway runs on startup and applies `V1__schema_and_indexes.sql`.
+
+### 2. Compile and run all tests
+```bash
+mvn test
+```
+Integration tests (`*IT.java`) spin up their own PostgreSQL container automatically via Testcontainers.
+The `docker compose` database is NOT used during tests — only for running the application manually.
+
+### 3. Run Q-class generation only (no tests)
+```bash
+mvn generate-sources
+```
+Runs `querydsl-apt` via the Maven compiler plugin annotation processor. Generated sources land in
+`target/generated-sources/annotations/`. Do NOT commit these files — they are generated artifacts.
+
+### 4. Run the application
+```bash
+mvn spring-boot:run
+```
+Requires the Docker Compose database to be up. Hibernate validates the schema (`ddl-auto: validate`).
+SQL is logged at DEBUG level and bind parameters at TRACE level.
+
+---
+
+## Architecture
+
+```
+com.lab.springdata/
+├── application/        — Use-case services; orchestrate repositories; @Transactional lives here
+├── domain/             — Pure Java records/value objects; zero framework annotations
+└── infrastructure/
+    ├── api/            — @RestController; receives HTTP, delegates to services, returns DTOs
+    └── persistence/
+        ├── entity/     — @Entity classes; never cross the api boundary
+        ├── projection/ — Interface projections for keyset scrolling
+        └── repository/ — Spring Data interfaces; JpaRepository + QuerydslPredicateExecutor
+```
+
+### Layer dependency rules (enforced by ArchUnit)
+
+- `api` layer **must not** import anything from `persistence.entity`
+- All dependency injection **must** use constructor injection — no `@Autowired` on fields
+- `domain` layer has no Spring/JPA annotations — it is framework-free
+
+---
+
+## Coding Conventions
+
+### Constructor injection only
+Every `@Service` and `@RestController` accepts its dependencies through a single constructor with
+`private final` fields. The `ArchitectureGovernanceTest` will fail the build if `@Autowired` appears
+on any field.
+
+### Entities never leave the persistence layer
+Controllers return `TransacaoResumoDto` (a Java record) or `List<Long>`. `TransacaoEntity` is
+mapped inside the application layer before the response is built.
+
+### Monetary values as `Long` cents
+`valorCents` is stored and transmitted as a `Long` representing integer cents. No floating-point
+arithmetic anywhere.
+
+### Timestamps as `Instant`
+`criadoEm` is `TIMESTAMPTZ` in Postgres and `Instant` in Java. Always zone-aware.
+
+### Entity optimistic locking
+`TransacaoEntity` carries a `@Version Long versao` column. This prevents lost updates and also
+demonstrates how `@Version` interacts with batch operations.
+
+---
+
+## Keyset Scrolling — Critical Rules
+
+**Rule 1: The DTO or projection must include every field used in the Sort.**
+`TransacaoResumoDto` contains both `id` and `criadoEm` because the sort is
+`ORDER BY criado_em DESC, id DESC`. If either field were absent, Spring Data cannot reconstruct the
+`KeysetScrollPosition` from the `Window` and will throw a runtime error.
+
+**Rule 2: The sort must be deterministic (stable).**
+`criado_em` alone is not stable — multiple rows can share the same timestamp. `id` (BIGSERIAL) is
+the tiebreaker. The composite index `idx_transacoes_conta_keyset (conta_id, criado_em DESC, id DESC)`
+was designed exactly for this order.
+
+**Rule 3: `ScrollPosition.offset()` and `ScrollPosition.offset(0L)` behave differently.**
+`offset()` (no argument) returns the initial position and fetches rows 1–10. `offset(0L)` skips the
+first row, fetching rows 2–11. This is demonstrated and asserted in `ScrollingComparisonIT`.
+
+**Rule 4: Offset scrolling drifts on concurrent inserts.**
+If a new row is inserted while a client is paginating with offset, it may see a row twice or miss one.
+Keyset scrolling is immune to this because it anchors on column values, not a row count.
+
+**Rule 5: QueryDSL dynamic filters are applied before the keyset WHERE clause.**
+The `BooleanBuilder` predicates (categoria, valorMinimoCents, dataInicio) are added first, then the
+keyset engine appends its own `AND (criado_em, id) < (?, ?)` clause. The composite index covers the
+`conta_id` filter; additional filter columns are not indexed by default.
+
+---
+
+## QueryDSL Q-Class Generation
+
+The `QTransacaoEntity` class is generated by `querydsl-apt` during the `generate-sources` Maven phase.
+
+- **Source:** `TransacaoEntity` annotated with `@Entity`
+- **Output:** `target/generated-sources/annotations/com/lab/springdata/infrastructure/persistence/entity/QTransacaoEntity.java`
+- **Trigger:** `mvn generate-sources` or any phase that includes it (`compile`, `test`)
+- **IDE setup:** Mark `target/generated-sources/annotations` as a generated sources root
+
+If your IDE shows "Cannot resolve symbol QTransacaoEntity", run `mvn generate-sources` from the terminal.
+The class is NOT in `src/` — it lives only in `target/` and must not be committed.
+
+---
+
+## Testing Strategy
+
+### Integration tests (`*IT.java`) — Testcontainers
+`ScrollingComparisonIT` uses `@SpringBootTest` + `@Testcontainers`. A `PostgreSQLContainer` is
+declared with `@ServiceConnection`, so Spring Boot auto-configures the datasource to point at the
+container. Flyway runs inside the container. Each test method resets data in `@BeforeEach`.
+
+```bash
+# Run only integration tests
+mvn test -Dtest=ScrollingComparisonIT
+
+# Run all tests
+mvn clean test
+```
+
+### Architecture tests — ArchUnit
+`ArchitectureGovernanceTest` uses `@AnalyzeClasses` + `@ArchTest` to enforce:
+- No `@Autowired` on fields
+- `api` layer does not depend on `entity` layer
+
+```bash
+mvn test -Dtest=ArchitectureGovernanceTest
+```
+
+---
+
+## REST Endpoints
+
+Base path: `/v1/contas/{contaId}/transacoes`
+
+| Method | Path | Key parameter | Concept demonstrated |
+|---|---|---|---|
+| GET | `/scroll/offset` | `afterOffset` (optional Long) | OffsetScrollPosition initial vs. skipped |
+| GET | `/scroll/keyset/ids` | `batchSize` (default 10) | WindowIterator traversal returning all IDs |
+| GET | `/scroll/querydsl` | `categoria`, `valorMinimoCents`, `dataInicio`, `size` | QueryDSL + KeysetScrollPosition |
+
+---
+
+## Key Files Reference
+
+| File | Role |
+|---|---|
+| `src/main/java/…/application/ExtratoScrollingService.java` | Offset + keyset + WindowIterator patterns |
+| `src/main/java/…/application/ExtratoQuerydslService.java` | QueryDSL BooleanBuilder + keyset |
+| `src/main/java/…/infrastructure/api/TransacaoController.java` | REST endpoints, DTO mapping |
+| `src/main/java/…/infrastructure/persistence/repository/TransacaoRepository.java` | All scrolling method signatures |
+| `src/main/java/…/domain/TransacaoResumoDto.java` | Record DTO — keyset sort fields requirement |
+| `src/main/java/…/infrastructure/persistence/projection/TransacaoResumoView.java` | Interface projection alternative |
+| `src/main/java/…/infrastructure/persistence/entity/OutboxEventEntity.java` | Outbox pattern entity |
+| `src/main/java/…/infrastructure/persistence/repository/OutboxRepository.java` | FOR UPDATE SKIP LOCKED query |
+| `src/main/resources/db/migration/V1__schema_and_indexes.sql` | Schema + composite keyset index |
+| `src/main/resources/application.yml` | Datasource, Hibernate SQL logging config |
+| `src/test/java/…/ScrollingComparisonIT.java` | Testcontainers integration tests |
+| `src/test/java/…/ArchitectureGovernanceTest.java` | ArchUnit layer rules |
+| `docker-compose.yml` | Local PostgreSQL 16 container |
+| `pom.xml` | QueryDSL APT annotation processor wiring |

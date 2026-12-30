@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: spring-data-deep-dive-lab
+  datasource:
+    url: jdbc:postgresql://localhost:5432/springdatalab
+    username: lab
+    password: lab
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+        generate_statistics: true
+
+logging:
+  level:
+    org.hibernate.SQL: DEBUG
+    org.hibernate.orm.jdbc.bind: TRACE

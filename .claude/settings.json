@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mvn test)",
+      "Bash(mvn test -Dtest=*)",
+      "Bash(mvn compile)",
+      "Bash(mvn generate-sources)",
+      "Bash(mvn spring-boot:run)",
+      "Bash(mvn clean)",
+      "Bash(mvn clean test)",
+      "Bash(mvn clean compile)",
+      "Bash(mvn dependency:tree)",
+      "Bash(docker compose up -d)",
+      "Bash(docker compose down)",
+      "Bash(docker compose ps)",
+      "Bash(docker compose logs*)",
+      "Bash(docker ps)",
+      "Bash(git log*)",
+      "Bash(git diff*)",
+      "Bash(git status)"
+    ]
+  }
+}

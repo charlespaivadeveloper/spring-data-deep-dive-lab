@@ -104,9 +104,17 @@ com.lab.springdata/
 
 ### Layer dependency rules (enforced by ArchUnit)
 
-- `api` layer **must not** import anything from `persistence.entity`
-- All dependency injection **must** use constructor injection — no `@Autowired` on fields
-- `domain` layer has no Spring/JPA annotations — it is framework-free
+All rules live in `ArchitectureGovernanceTest` and run on every `mvn test` with zero Docker dependency.
+
+| Rule | What it enforces |
+|---|---|
+| `semFieldInjection` | No `@Autowired` on fields — constructor injection only |
+| `apiNaoDeveExporEntidades` | `api` layer must not import `persistence.entity` — return DTOs only |
+| `applicationEDomainNaoDependemDeApi` | `application` and `domain` must not depend on `infrastructure.api` |
+| `servicosDevemEstarNaApplicationLayer` | Classes named `*Service` must be in `application` and annotated `@Service` |
+| `controladoresDevemEstarNaApiLayer` | Classes named `*Controller` must be in `infrastructure.api` and annotated `@RestController` |
+| `repositoriosDevemSerInterfaces` | Classes named `*Repository` must be interfaces — no concrete implementations |
+| `applicationNaoRetornaEntidades` | Public methods in `application` must not return `@Entity` types |
 
 ---
 
@@ -222,9 +230,19 @@ The class is NOT in `src/` — it lives only in `target/` and must not be commit
 ## Testing Strategy
 
 ### Integration tests (`*IT.java`) — Testcontainers
-`ScrollingComparisonIT` uses `@SpringBootTest` + `@Testcontainers`. A `PostgreSQLContainer` is
-declared with `@ServiceConnection`, so Spring Boot auto-configures the datasource to point at the
-container. Flyway runs inside the container. Each test method resets data in `@BeforeEach`.
+IT classes use `@SpringBootTest` + `@Import(PostgresTestContainerConfig.class)`. The shared
+`@TestConfiguration` declares a single `@Bean @ServiceConnection PostgreSQLContainer<?>` that
+Spring Boot auto-configures as the datasource. Flyway runs inside the container. Each test method
+resets data in `@BeforeEach`.
+
+**Shared container via Spring context cache:** all IT classes that import only
+`PostgresTestContainerConfig` share the same Spring application context — and therefore the same
+running container — across test classes in a single Maven run. Adding a new IT class costs zero
+extra container startups as long as it uses `@Import(PostgresTestContainerConfig.class)`.
+
+**Reuse across Maven runs (local only):** copy `src/test/resources/.testcontainers.properties`
+to `~/.testcontainers.properties` to prevent Testcontainers from stopping the container between
+`mvn test` invocations. The next run reuses the already-running container.
 
 ```bash
 # Run only integration tests

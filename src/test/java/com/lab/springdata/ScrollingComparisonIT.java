@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.lab.springdata.application.ConfiguracaoScroll;
 import com.lab.springdata.application.ExtratoQuerydslService;
 import com.lab.springdata.application.ExtratoScrollingService;
+import com.lab.springdata.config.PostgresTestContainerConfig;
 import com.lab.springdata.domain.FiltroExtrato;
 import com.lab.springdata.domain.TransacaoResumoDto;
 import com.lab.springdata.infrastructure.persistence.entity.TransacaoEntity;
@@ -17,23 +18,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Import;
 import org.springframework.data.domain.KeysetScrollPosition;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.ScrollPosition;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Window;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
 @SpringBootTest
-@Testcontainers
+@Import(PostgresTestContainerConfig.class)
 class ScrollingComparisonIT {
-
-    @Container
-    @ServiceConnection
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
 
     @Autowired
     TransacaoRepository repository;

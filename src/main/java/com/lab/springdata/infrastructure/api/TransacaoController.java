@@ -1,13 +1,16 @@
 package com.lab.springdata.infrastructure.api;
 
+import com.lab.springdata.application.ConfiguracaoScroll;
 import com.lab.springdata.application.ExtratoQuerydslService;
 import com.lab.springdata.application.ExtratoScrollingService;
+import com.lab.springdata.domain.FiltroExtrato;
 import com.lab.springdata.domain.TransacaoResumoDto;
-import java.time.Instant;
+import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.data.domain.ScrollPosition;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -39,6 +42,7 @@ import org.springframework.web.bind.annotation.RestController;
  * @see ExtratoScrollingService
  * @see ExtratoQuerydslService
  */
+@Validated
 @RestController
 @RequestMapping("/v1/contas/{contaId}/transacoes")
 public class TransacaoController {
@@ -46,9 +50,7 @@ public class TransacaoController {
     private final ExtratoScrollingService scrollingService;
     private final ExtratoQuerydslService querydslService;
 
-    public TransacaoController(
-            ExtratoScrollingService scrollingService,
-            ExtratoQuerydslService querydslService) {
+    public TransacaoController(ExtratoScrollingService scrollingService, ExtratoQuerydslService querydslService) {
         this.scrollingService = scrollingService;
         this.querydslService = querydslService;
     }
@@ -125,31 +127,20 @@ public class TransacaoController {
      * token between requests—see {@link ExtratoQuerydslService#buscarComFiltrosDinamicos}
      * for the cursor contract.
      *
-     * @param contaId          the account identifier from the URL path
-     * @param categoria        optional case-insensitive category filter (e.g., {@code "PIX"});
-     *                         omit to match all categories
-     * @param valorMinimoCents optional minimum amount in cents, inclusive;
-     *                         omit to match all amounts
-     * @param dataInicio       optional ISO-8601 lower bound on {@code criadoEm}, inclusive
-     *                         (e.g., {@code 2024-01-01T00:00:00Z}); omit to match all dates
-     * @param size             maximum number of results; defaults to {@code 20}; must be positive
+     * @param contaId the account identifier from the URL path
+     * @param request query parameters bound via {@link FiltroExtratoRequest};
+     *                all filter fields are optional; {@code size} defaults to {@code 20}
+     *                and is rejected above {@code 100} with {@code 400 Bad Request}
      * @return a JSON array of {@link TransacaoResumoDto} objects matching all active filters,
      *         ordered {@code criado_em DESC, id DESC}; may be empty
      */
     @GetMapping("/scroll/querydsl")
     public List<TransacaoResumoDto> pesquisarComQuerydsl(
             @PathVariable UUID contaId,
-            @RequestParam(required = false) String categoria,
-            @RequestParam(required = false) Long valorMinimoCents,
-            @RequestParam(required = false) Instant dataInicio,
-            @RequestParam(defaultValue = "20") int size) {
+            @Valid @ModelAttribute FiltroExtratoRequest request) {
         return querydslService.buscarComFiltrosDinamicos(
-                contaId,
-                categoria,
-                valorMinimoCents,
-                dataInicio,
-                ScrollPosition.keyset(),
-                size
+            new FiltroExtrato(contaId, request.categoria(), request.valorMinimoCents(), request.dataInicio()),
+            ConfiguracaoScroll.inicial(request.size())
         ).getContent();
     }
 }

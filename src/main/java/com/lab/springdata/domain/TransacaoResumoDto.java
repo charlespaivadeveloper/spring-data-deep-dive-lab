@@ -34,9 +34,4 @@ import java.time.Instant;
  * @see com.lab.springdata.infrastructure.persistence.projection.TransacaoResumoView
  * @see com.lab.springdata.infrastructure.persistence.repository.TransacaoRepository
  */
-public record TransacaoResumoDto(
-    Long id,
-    String categoria,
-    Long valorCents,
-    Instant criadoEm
-) {}
+public record TransacaoResumoDto(Long id, String categoria, Long valorCents, Instant criadoEm) {}

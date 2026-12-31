@@ -1,13 +1,15 @@
 package com.lab.springdata.application;
 
+import com.lab.springdata.domain.FiltroExtrato;
 import com.lab.springdata.domain.TransacaoResumoDto;
 import com.lab.springdata.infrastructure.persistence.entity.QTransacaoEntity;
 import com.lab.springdata.infrastructure.persistence.repository.TransacaoRepository;
 import com.querydsl.core.BooleanBuilder;
-import java.time.Instant;
-import java.util.UUID;
-import org.springframework.data.domain.KeysetScrollPosition;
-import org.springframework.data.domain.ScrollPosition;
+import com.querydsl.core.types.dsl.BooleanExpression;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Window;
 import org.springframework.stereotype.Service;
@@ -29,20 +31,18 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <h2>Specification</h2>
  * <ul>
- *   <li>All filter parameters are optional. When all are {@code null}, the query returns
- *       all transactions for {@code contaId}, ordered and paginated by keyset.</li>
+ *   <li>All filter fields in {@link FiltroExtrato} are optional. When all are
+ *       {@code null}, the query returns all transactions for {@code contaId}.</li>
  *   <li>Filter predicates are applied <em>before</em> the keyset {@code WHERE} clause.
  *       The effective SQL shape is:
  *       <pre>
  *       WHERE conta_id = ?
- *         [AND UPPER(categoria) = UPPER(?)]
+ *         [AND UPPER(categoria) = ?]
  *         [AND valor_cents &gt;= ?]
  *         [AND criado_em &gt;= ?]
  *         AND (criado_em, id) &lt; (?, ?)
  *       </pre>
  *   </li>
- *   <li>The {@code contaId} predicate is always mandatory—cross-account queries are
- *       not possible through this service.</li>
  *   <li>The returned {@link Window} elements are {@link TransacaoResumoDto} records.
  *       Entity-to-DTO mapping happens inside this service; callers never receive
  *       {@link com.lab.springdata.infrastructure.persistence.entity.TransacaoEntity}
@@ -73,71 +73,66 @@ public class ExtratoQuerydslService {
      *
      * <h3>Specification</h3>
      * <ul>
-     *   <li><b>categoria</b>: when non-null and non-blank, adds
-     *       {@code AND UPPER(categoria) = UPPER(:categoria)} (case-insensitive match via
-     *       {@link com.querydsl.core.types.dsl.StringExpression#equalsIgnoreCase}).</li>
-     *   <li><b>valorMinimoCents</b>: when non-null, adds
-     *       {@code AND valor_cents >= :min} (inclusive lower bound).</li>
-     *   <li><b>dataInicio</b>: when non-null, adds
-     *       {@code AND criado_em >= :inicio} (inclusive lower bound).</li>
-     *   <li>Sort is always {@code ORDER BY criado_em DESC, id DESC}, which is deterministic
-     *       across timestamp ties and matches the composite keyset index
+     *   <li>The sort is always {@code ORDER BY criado_em DESC, id DESC}, which is
+     *       deterministic across timestamp ties and matches the composite keyset index
      *       {@code idx_transacoes_conta_keyset}.</li>
      *   <li>To advance to the next page: call {@link Window#positionAt(int)} on the last
-     *       index, cast to {@link KeysetScrollPosition}, and pass to the next invocation.</li>
+     *       index and pass the resulting {@link org.springframework.data.domain.ScrollPosition}
+     *       directly to {@code new ConfiguracaoScroll(nextPos, size)} — no cast required.</li>
+     *   <li>The categoria filter is applied as {@code UPPER(categoria) = ?}, which is
+     *       sargable against the functional index
+     *       {@code idx_transacoes_conta_categoria_upper (conta_id, UPPER(categoria))}
+     *       created by migration {@code V2}. The uppercase conversion happens on the Java
+     *       side before binding, so the right-hand side is a constant from the planner's
+     *       perspective.</li>
      *   <li>The entity-to-DTO mapping ({@code .map(e -> new TransacaoResumoDto(...))})
      *       happens after the keyset positions are materialised inside the entity
      *       {@link Window}. Keyset extraction is therefore unaffected by the DTO
      *       projection.</li>
+     *   <li><b>Known limitation:</b> {@code QuerydslPredicateExecutor.findBy} returns
+     *       {@code Window<TransacaoEntity>}, which causes Hibernate to load all entity
+     *       columns (including {@code versao}) before the {@code .map()} discards the
+     *       object. This is a constraint of the {@code QuerydslPredicateExecutor} API;
+     *       avoiding it would require abandoning the dynamic {@link BooleanBuilder} in
+     *       favour of a static {@code @Query} projection.</li>
+     *   <li>The batch size limit ({@value ConfiguracaoScroll#TAMANHO_MAXIMO}) is enforced
+     *       by {@link ConfiguracaoScroll}'s compact constructor, not here.</li>
      * </ul>
      *
-     * @param contaId          the account to query; must not be {@code null}
-     * @param categoria        optional case-insensitive category filter (e.g., {@code "PIX"});
-     *                         {@code null} or blank disables this filter
-     * @param valorMinimoCents optional minimum transaction amount in cents (inclusive);
-     *                         {@code null} disables this filter
-     * @param dataInicio       optional lower bound on {@code criado_em} (inclusive);
-     *                         {@code null} disables this filter
-     * @param position         the current keyset cursor; use {@link ScrollPosition#keyset()}
-     *                         to start at the first page; must not be {@code null}
-     * @param tamanhoLote      maximum number of results to return; must be positive
-     * @return a {@link Window} of at most {@code tamanhoLote} DTOs matching all active
-     *         filters, ordered {@code criado_em DESC, id DESC}; never {@code null};
-     *         may be empty
+     * @param filtro    the filter criteria; must not be {@code null}; individual fields
+     *                  may be {@code null} to disable that filter dimension
+     * @param paginacao the scroll configuration (cursor + batch size); must not be
+     *                  {@code null}; use {@link ConfiguracaoScroll#inicial(int)} for
+     *                  the first page
+     * @return a {@link Window} of at most {@code paginacao.tamanhoLote()} DTOs matching
+     *         all active filters, ordered {@code criado_em DESC, id DESC};
+     *         never {@code null}; may be empty
      */
     @Transactional(readOnly = true)
-    public Window<TransacaoResumoDto> buscarComFiltrosDinamicos(
-            UUID contaId,
-            String categoria,
-            Long valorMinimoCents,
-            Instant dataInicio,
-            KeysetScrollPosition position,
-            int tamanhoLote
-    ) {
+    public Window<TransacaoResumoDto> buscarComFiltrosDinamicos(FiltroExtrato filtro, ConfiguracaoScroll paginacao) {
         QTransacaoEntity tx = QTransacaoEntity.transacaoEntity;
-        BooleanBuilder predicate = new BooleanBuilder();
 
-        // Filtro obrigatório (coberto pelo índice idx_transacoes_conta_keyset)
-        predicate.and(tx.contaId.eq(contaId));
-
-        // Filtros opcionais: só entram no WHERE se informados
-        if (categoria != null && !categoria.isBlank()) {
-            predicate.and(tx.categoria.equalsIgnoreCase(categoria));
-        }
-        if (valorMinimoCents != null) {
-            predicate.and(tx.valorCents.goe(valorMinimoCents));
-        }
-        if (dataInicio != null) {
-            predicate.and(tx.criadoEm.goe(dataInicio));
-        }
+        BooleanBuilder predicate = Stream.<BooleanExpression>of(
+            tx.contaId.eq(filtro.contaId()),
+            Optional.ofNullable(filtro.categoria())
+                    .filter(Predicate.not(String::isBlank))
+                    .map(c -> tx.categoria.upper().eq(c.toUpperCase()))
+                    .orElse(null),
+            Optional.ofNullable(filtro.valorMinimoCents())
+                    .map(tx.valorCents::goe)
+                    .orElse(null),
+            Optional.ofNullable(filtro.dataInicio())
+                    .map(tx.criadoEm::goe)
+                    .orElse(null)
+        ).filter(Objects::nonNull)
+         .reduce(new BooleanBuilder(), BooleanBuilder::and, (a, b) -> a);
 
         Sort sort = Sort.by(Sort.Order.desc("criadoEm"), Sort.Order.desc("id"));
-        KeysetScrollPosition pos = (position != null) ? position : ScrollPosition.keyset();
 
         return repository.findBy(predicate, query -> query
                 .sortBy(sort)
-                .limit(tamanhoLote)
-                .scroll(pos)
+                .limit(paginacao.tamanhoLote())
+                .scroll(paginacao.position())
         ).map(e -> new TransacaoResumoDto(e.getId(), e.getCategoria(), e.getValorCents(), e.getCriadoEm()));
     }
 }

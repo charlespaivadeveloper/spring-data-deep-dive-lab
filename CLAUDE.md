@@ -104,6 +104,31 @@ arithmetic anywhere.
 `TransacaoEntity` carries a `@Version Long versao` column. This prevents lost updates and also
 demonstrates how `@Version` interacts with batch operations.
 
+### Parameter lists always on a single line
+Never break constructor declarations, record component lists, or `new ClassName(...)` calls across
+multiple lines — regardless of the number of parameters. This applies to every class and record in
+the project.
+
+```java
+// WRONG
+public record FiltroExtrato(
+    UUID contaId,
+    String categoria
+) {}
+
+// CORRECT
+public record FiltroExtrato(UUID contaId, String categoria) {}
+```
+
+### Functional programming style
+Prefer `Optional`, `Stream`, and method references over imperative `if`/null checks.
+
+- Null guards → `Optional.ofNullable(x).map(...).orElse(...)`
+- Negation → `Predicate.not(String::isBlank)` instead of `!x.isBlank()`
+- Accumulating predicates → `Stream.of(...).filter(Objects::nonNull).reduce(identity, accumulator, combiner)`
+- Iterator traversal → `StreamSupport.stream(Spliterators.spliteratorUnknownSize(iterator, ORDERED), false)`
+- Default values in compact constructors → `Optional.ofNullable(field).orElse(default)` instead of `if (field == null) field = default`
+
 ---
 
 ## Keyset Scrolling — Critical Rules
@@ -130,6 +155,17 @@ Keyset scrolling is immune to this because it anchors on column values, not a ro
 The `BooleanBuilder` predicates (categoria, valorMinimoCents, dataInicio) are added first, then the
 keyset engine appends its own `AND (criado_em, id) < (?, ?)` clause. The composite index covers the
 `conta_id` filter; additional filter columns are not indexed by default.
+
+**Rule 6: To advance a QueryDSL keyset page, no cast is needed.**
+`Window#positionAt(int)` returns `ScrollPosition`. Pass it directly to `new ConfiguracaoScroll(nextPos, size)` —
+`ConfiguracaoScroll.position` is typed as `ScrollPosition`, not `KeysetScrollPosition`. Casting is only
+needed inside `ExtratoScrollingService` where `WindowIterator` requires the concrete type.
+
+**Rule 7: The categoria filter uses a functional index — do not revert to `equalsIgnoreCase`.**
+The predicate is `UPPER(categoria) = ?` (constant uppercase parameter), which is sargable against
+`idx_transacoes_conta_categoria_upper (conta_id, UPPER(categoria))` created in migration `V2`.
+Using `equalsIgnoreCase` would generate `UPPER(categoria) = UPPER(?)` (function on both sides),
+preventing index use.
 
 ---
 

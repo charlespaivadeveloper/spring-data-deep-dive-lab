@@ -3,12 +3,14 @@ package com.lab.springdata.application;
 import com.lab.springdata.domain.TransacaoResumoDto;
 import com.lab.springdata.infrastructure.persistence.entity.TransacaoEntity;
 import com.lab.springdata.infrastructure.persistence.repository.TransacaoRepository;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Spliterator;
+import java.util.Spliterators;
 import java.util.UUID;
+import java.util.stream.StreamSupport;
 import org.springframework.data.domain.KeysetScrollPosition;
 import org.springframework.data.domain.Limit;
-import org.springframework.data.domain.OffsetScrollPosition;
 import org.springframework.data.domain.ScrollPosition;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Window;
@@ -87,12 +89,10 @@ public class ExtratoScrollingService {
      */
     @Transactional(readOnly = true)
     public Window<TransacaoResumoDto> buscarLoteOffsetComoDto(UUID contaId, Long ultimoOffset) {
-        OffsetScrollPosition pos = (ultimoOffset == null)
-            ? ScrollPosition.offset()
-            : ScrollPosition.offset(ultimoOffset);
-
-        return repository.findFirst10ByContaIdOrderByCriadoEmDesc(contaId, pos)
-            .map(e -> new TransacaoResumoDto(e.getId(), e.getCategoria(), e.getValorCents(), e.getCriadoEm()));
+        return repository.findFirst10ByContaIdOrderByCriadoEmDesc(
+            contaId,
+            Optional.ofNullable(ultimoOffset).map(ScrollPosition::offset).orElseGet(ScrollPosition::offset)
+        ).map(e -> new TransacaoResumoDto(e.getId(), e.getCategoria(), e.getValorCents(), e.getCriadoEm()));
     }
 
     /**
@@ -127,15 +127,14 @@ public class ExtratoScrollingService {
         Sort sort = Sort.by(Sort.Order.desc("criadoEm"), Sort.Order.desc("id"));
         Limit limit = Limit.of(tamanhoLote);
 
-        WindowIterator<TransacaoEntity> iterator = WindowIterator.of(position ->
-            repository.findByContaId(contaId, sort, limit, (KeysetScrollPosition) position)
-        ).startingAt(ScrollPosition.keyset());
-
-        List<Long> idsProcessados = new ArrayList<>();
-        while (iterator.hasNext()) {
-            idsProcessados.add(iterator.next().getId());
-        }
-        return idsProcessados;
+        return StreamSupport.stream(
+            Spliterators.spliteratorUnknownSize(
+                WindowIterator.of(pos -> repository.findByContaId(contaId, sort, limit, (KeysetScrollPosition) pos))
+                              .startingAt(ScrollPosition.keyset()),
+                Spliterator.ORDERED
+            ), false
+        ).map(TransacaoEntity::getId)
+         .toList();
     }
 
     /**
@@ -166,10 +165,7 @@ public class ExtratoScrollingService {
      */
     @Transactional(readOnly = true)
     public int contarPorKeysetManual(UUID contaId) {
-        Window<TransacaoEntity> window = repository.findFirst10ByContaIdOrderByCriadoEmDesc(
-            contaId,
-            ScrollPosition.keyset()
-        );
+        Window<TransacaoEntity> window = repository.findFirst10ByContaIdOrderByCriadoEmDesc(contaId, ScrollPosition.keyset());
 
         int total = 0;
         while (!window.isEmpty()) {

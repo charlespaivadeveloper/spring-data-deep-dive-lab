@@ -53,10 +53,38 @@ Runs `querydsl-apt` via the Maven compiler plugin annotation processor. Generate
 
 ### 4. Run the application
 ```bash
+# Default — no seed data
 mvn spring-boot:run
+
+# With seed data (dev profile loads R__seed_dev_data.sql via classpath:db/seed)
+mvn spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 Requires the Docker Compose database to be up. Hibernate validates the schema (`ddl-auto: validate`).
 SQL is logged at DEBUG level and bind parameters at TRACE level.
+
+### 5. Explore the API (after running with the dev profile)
+
+The dev seed inserts 1 000 rows across three fixed accounts:
+
+| Conta | UUID | Rows | Period |
+|---|---|---|---|
+| Alfa | `a0000001-0000-0000-0000-000000000001` | 334 | last ~30 days |
+| Beta | `b0000002-0000-0000-0000-000000000002` | 333 | last ~60 days |
+| Gama | `c0000003-0000-0000-0000-000000000003` | 333 | last ~7 days |
+
+```bash
+# Offset scrolling — page 1
+curl "http://localhost:8080/v1/contas/a0000001-0000-0000-0000-000000000001/transacoes/scroll/offset"
+
+# Keyset traversal — all IDs in one response
+curl "http://localhost:8080/v1/contas/a0000001-0000-0000-0000-000000000001/transacoes/scroll/keyset/ids?batchSize=20"
+
+# QueryDSL filtered — PIX above 2 000 cents
+curl "http://localhost:8080/v1/contas/a0000001-0000-0000-0000-000000000001/transacoes/scroll/querydsl?categoria=PIX&valorMinimoCents=2000&size=10"
+
+# Backward keyset — replace criadoEm and id with values from the first row of your current page
+curl "http://localhost:8080/v1/contas/a0000001-0000-0000-0000-000000000001/transacoes/scroll/keyset/backward?criadoEm=2024-12-15T10:00:00Z&id=42"
+```
 
 ---
 
@@ -167,6 +195,14 @@ The predicate is `UPPER(categoria) = ?` (constant uppercase parameter), which is
 Using `equalsIgnoreCase` would generate `UPPER(categoria) = UPPER(?)` (function on both sides),
 preventing index use.
 
+**Rule 8: Backward keyset scrolling is direction-transparent in Spring Data Commons 3.4.x.**
+`ScrollPosition.backward(keys)` causes Spring Data to invert the `ORDER BY` internally
+(`criado_em ASC, id ASC`) and then re-reverse the fetched rows before exposing them in the
+`Window`. `Window.getContent()` therefore always delivers elements in the declared forward order
+(newest-first) regardless of scroll direction — no manual `.reversed()` is needed in the caller.
+To navigate to the previous page, pass the cursor of the **first** element of the current page
+(`window.positionAt(0)` cast to `KeysetScrollPosition`), not the last.
+
 ---
 
 ## QueryDSL Q-Class Generation
@@ -217,6 +253,7 @@ Base path: `/v1/contas/{contaId}/transacoes`
 |---|---|---|---|
 | GET | `/scroll/offset` | `afterOffset` (optional Long) | OffsetScrollPosition initial vs. skipped |
 | GET | `/scroll/keyset/ids` | `batchSize` (default 10) | WindowIterator traversal returning all IDs |
+| GET | `/scroll/keyset/backward` | `criadoEm`, `id` (cursor of first row on current page) | Backward KeysetScrollPosition + result reversal |
 | GET | `/scroll/querydsl` | `categoria`, `valorMinimoCents`, `dataInicio`, `size` | QueryDSL + KeysetScrollPosition |
 
 ---
@@ -234,6 +271,8 @@ Base path: `/v1/contas/{contaId}/transacoes`
 | `src/main/java/…/infrastructure/persistence/entity/OutboxEventEntity.java` | Outbox pattern entity |
 | `src/main/java/…/infrastructure/persistence/repository/OutboxRepository.java` | FOR UPDATE SKIP LOCKED query |
 | `src/main/resources/db/migration/V1__schema_and_indexes.sql` | Schema + composite keyset index |
+| `src/main/resources/db/migration/V2__functional_index_categoria_upper.sql` | Functional index for sargable UPPER(categoria) filter |
+| `src/main/resources/db/seed/R__seed_dev_data.sql` | Repeatable dev seed — 1 000 rows via generate_series(); activated by `dev` profile |
 | `src/main/resources/application.yml` | Datasource, Hibernate SQL logging config |
 | `src/test/java/…/ScrollingComparisonIT.java` | Testcontainers integration tests |
 | `src/test/java/…/ArchitectureGovernanceTest.java` | ArchUnit layer rules |

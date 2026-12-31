@@ -6,8 +6,12 @@ import com.lab.springdata.application.ExtratoScrollingService;
 import com.lab.springdata.domain.FiltroExtrato;
 import com.lab.springdata.domain.TransacaoResumoDto;
 import jakarta.validation.Valid;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.data.domain.KeysetScrollPosition;
+import org.springframework.data.domain.ScrollPosition;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -134,6 +138,36 @@ public class TransacaoController {
      * @return a JSON array of {@link TransacaoResumoDto} objects matching all active filters,
      *         ordered {@code criado_em DESC, id DESC}; may be empty
      */
+    /**
+     * {@code GET /v1/contas/{contaId}/transacoes/scroll/keyset/backward}
+     *
+     * <p>Returns the previous page of transactions by scrolling backward from a keyset
+     * cursor, using {@link KeysetScrollPosition.Direction#BACKWARD}.
+     *
+     * <h3>Story</h3>
+     * <p>Demonstrates backward keyset navigation—the complement to forward scrolling.
+     * Pass the {@code criadoEm} and {@code id} values of the <em>first</em> row on the
+     * current forward page; this endpoint returns the page that immediately precedes it.
+     *
+     * <h3>Specification</h3>
+     * <p>Spring Data internally inverts the sort to {@code criado_em ASC, id ASC} when
+     * the direction is backward. The result is therefore delivered with the oldest row
+     * first; {@link ExtratoScrollingService#buscarLoteKeysetBackward} reverses it before
+     * returning, so this endpoint always produces rows in newest-first order.
+     *
+     * @param contaId   the account identifier from the URL path
+     * @param criadoEm  {@code criado_em} value of the first row on the current page
+     *                  (ISO-8601 instant, e.g. {@code 2024-01-15T10:00:00Z})
+     * @param id        {@code id} of the first row on the current page
+     * @return a JSON array of at most 10 {@link TransacaoResumoDto} objects preceding the
+     *         cursor, ordered {@code criado_em DESC, id DESC}; empty when the current page
+     *         is the first page
+     */
+    @GetMapping("/scroll/keyset/backward")
+    public List<TransacaoResumoDto> scrollKeysetBackward(@PathVariable UUID contaId, @RequestParam Instant criadoEm, @RequestParam Long id) {
+        return scrollingService.buscarLoteKeysetBackward(contaId, (KeysetScrollPosition) ScrollPosition.forward(Map.<String, Object>of("criadoEm", criadoEm, "id", id)));
+    }
+
     @GetMapping("/scroll/querydsl")
     public List<TransacaoResumoDto> pesquisarComQuerydsl(
             @PathVariable UUID contaId,

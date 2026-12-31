@@ -18,7 +18,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.data.domain.KeysetScrollPosition;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.ScrollPosition;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Window;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -289,6 +292,51 @@ class ScrollingComparisonIT {
             .containsExactlyInAnyOrderElementsOf(
                 comNull.getContent().stream().map(TransacaoResumoDto::id).toList()
             );
+    }
+
+    // --- issue #1: backward keyset scrolling ---
+
+    @Test
+    void keysetBackwardDeveRetornarPaginaAnteriorNaOrdemCerta() {
+        // Dataset: 25 rows ordered criado_em DESC, id DESC
+        // Forward page 1 (5 rows): i=24..20 (most recent)
+        // Forward page 2 (5 rows): i=19..15
+        // Backward from positionAt(0) of page 2 → should reproduce page 1 in forward order
+        Sort sort = Sort.by(Sort.Order.desc("criadoEm"), Sort.Order.desc("id"));
+        Limit limit = Limit.of(5);
+
+        Window<TransacaoEntity> page1 = repository.findByContaId(contaId, sort, limit, (KeysetScrollPosition) ScrollPosition.keyset());
+        assertThat(page1.getContent()).hasSize(5);
+
+        KeysetScrollPosition cursorFinalPag1 = (KeysetScrollPosition) page1.positionAt(page1.size() - 1);
+        Window<TransacaoEntity> page2 = repository.findByContaId(contaId, sort, limit, cursorFinalPag1);
+        assertThat(page2.getContent()).hasSize(5);
+
+        List<Long> idsPage1 = page1.getContent().stream().map(TransacaoEntity::getId).toList();
+
+        // Backward from first element of page 2 → reproduces page 1 newest-first
+        KeysetScrollPosition primeiroDaPag2 = (KeysetScrollPosition) page2.positionAt(0);
+        List<TransacaoResumoDto> backward = scrollingService.buscarLoteKeysetBackward(contaId, primeiroDaPag2);
+
+        assertThat(backward).hasSize(5);
+        assertThat(backward.stream().map(TransacaoResumoDto::id).toList()).containsExactlyElementsOf(idsPage1);
+        // confirm newest-first order: each id is greater than the next
+        assertThat(backward.get(0).id()).isGreaterThan(backward.get(1).id());
+    }
+
+    @Test
+    void keysetBackwardDaPrimeiraPaginaDeveRetornarListaVazia() {
+        // Scroll backward from the very first row of the entire dataset → no prior rows
+        Sort sort = Sort.by(Sort.Order.desc("criadoEm"), Sort.Order.desc("id"));
+        Limit limit = Limit.of(5);
+
+        Window<TransacaoEntity> page1 = repository.findByContaId(contaId, sort, limit, (KeysetScrollPosition) ScrollPosition.keyset());
+        assertThat(page1.getContent()).hasSize(5);
+
+        KeysetScrollPosition primeiraDaPage1 = (KeysetScrollPosition) page1.positionAt(0);
+        List<TransacaoResumoDto> backward = scrollingService.buscarLoteKeysetBackward(contaId, primeiraDaPage1);
+
+        assertThat(backward).isEmpty();
     }
 
     // --- issue #13: tamanhoLote = 1 avanca um registro por vez ---

@@ -36,6 +36,9 @@ import org.springframework.transaction.annotation.Transactional;
  *   <li><b>Manual keyset loop</b> ({@link #contarPorKeysetManual}): explicit page-by-page
  *       traversal; educational—it exposes the cursor-advancement mechanics that
  *       {@code WindowIterator} hides.</li>
+ *   <li><b>Backward keyset scrolling</b> ({@link #buscarLoteKeysetBackward}): given the
+ *       cursor of the first item on the current page, returns the previous page in
+ *       forward (newest-first) order.</li>
  * </ol>
  *
  * <h2>Specification</h2>
@@ -134,6 +137,79 @@ public class ExtratoScrollingService {
                 Spliterator.ORDERED
             ), false
         ).map(TransacaoEntity::getId)
+         .toList();
+    }
+
+    /**
+     * Counts all transactions for an account by manually driving a keyset scrolling loop,
+     * without loading all rows into memory.
+     *
+     * <h3>Story</h3>
+     * <p>This method is intentionally written as a "manual keyset loop" to make the
+     * cursor-advancement mechanics visible. It is the educational counterpart to
+     * {@link #percorrerTudoComKeyset}: both visit every row, but this method exposes the
+     * {@link Window#positionAt} / {@link KeysetScrollPosition} machinery that
+     * {@code WindowIterator} hides behind the iterator abstraction.
+     *
+     * <h3>Specification</h3>
+     * <ul>
+     *   <li>Fetches pages of 10 rows at a time using
+     *       {@link com.lab.springdata.infrastructure.persistence.repository.TransacaoRepository#findFirst10ByContaIdOrderByCriadoEmDesc(UUID, KeysetScrollPosition)}.</li>
+     *   <li>Loop invariant: each iteration advances the cursor to the last row of the
+     *       current window via {@link Window#positionAt(int) window.positionAt(size - 1)}.</li>
+     *   <li>Termination: the loop exits when {@link Window#isLast()} is {@code true}
+     *       <em>after</em> counting the last window's rows, ensuring the final partial
+     *       page is included in the total.</li>
+     * </ul>
+     *
+     * @param contaId the account to count; must not be {@code null}
+     * @return the total number of transactions belonging to {@code contaId};
+     *         {@code 0} if the account has no transactions
+     */
+    /**
+     * Returns the previous page of transactions by scrolling backward from a given keyset
+     * cursor, with results delivered in the expected newest-first order.
+     *
+     * <h3>Story</h3>
+     * <p>A mobile app lets users swipe left to go to the previous page of their statement.
+     * This method demonstrates how Spring Data's backward keyset direction enables
+     * "previous page" navigation without loading all earlier rows into memory.
+     *
+     * <h3>Specification</h3>
+     * <ul>
+     *   <li>Pass the {@link KeysetScrollPosition} of the <em>first</em> element on the
+     *       current page (i.e., {@code window.positionAt(0)}). The backward query returns the
+     *       {@code LIMIT 10} rows that came just before that cursor in the original forward
+     *       order.</li>
+     *   <li>Spring Data internally inverts the {@code ORDER BY} to
+     *       {@code criado_em ASC, id ASC} when the direction is {@code BACKWARD}, fetches
+     *       the rows, and then reverses the result list before exposing it in the
+     *       {@link Window}. {@code Window.getContent()} therefore always delivers elements
+     *       in the declared forward order (newest-first) — no manual {@code .reversed()} is
+     *       needed here.</li>
+     *   <li>Returns at most 10 elements. Returns an empty list when the current page is
+     *       already the first page (no earlier rows exist).</li>
+     * </ul>
+     *
+     * @param contaId          the account to query; must not be {@code null}
+     * @param forwardPosition  keyset position of the first element of the current page;
+     *                         obtained via {@code window.positionAt(0)} cast to
+     *                         {@link KeysetScrollPosition}; must not be {@code null}
+     * @return a list of at most 10 DTOs preceding the cursor, ordered {@code criado_em DESC,
+     *         id DESC}; empty when the current page is already the first page
+     */
+    @Transactional(readOnly = true)
+    public List<TransacaoResumoDto> buscarLoteKeysetBackward(UUID contaId, KeysetScrollPosition forwardPosition) {
+        Sort sort = Sort.by(Sort.Order.desc("criadoEm"), Sort.Order.desc("id"));
+        Limit limit = Limit.of(10);
+
+        // Spring Data inverts ORDER BY internally for BACKWARD direction and then re-reverses
+        // the result before returning the Window, so getContent() delivers newest-first as usual.
+        return repository.findByContaId(
+            contaId, sort, limit,
+            (KeysetScrollPosition) ScrollPosition.backward(forwardPosition.getKeys())
+        ).getContent().stream()
+         .map(e -> new TransacaoResumoDto(e.getId(), e.getCategoria(), e.getValorCents(), e.getCriadoEm()))
          .toList();
     }
 
